@@ -838,11 +838,57 @@ body:has(.widget-mode),
 }
 
 .markdown-rich-surface input[type="checkbox"] {
-  display: block;
-  width: 14px;
-  height: 14px;
+  /* Keep all painting inside the control, including at a scroll boundary. */
+  appearance: none;
+  display: grid;
+  place-content: center;
+  flex: none;
+  width: 1.1em;
+  height: 1.1em;
   margin: 0;
-  accent-color: #2f5d7c;
+  border: 0.08em solid #7a8794;
+  border-radius: 0.15em;
+  background: #fff;
+  color: #fff;
+  cursor: pointer;
+}
+
+.markdown-rich-surface input[type="checkbox"]::before {
+  content: "";
+  width: 0.7em;
+  height: 0.7em;
+  background: currentColor;
+  clip-path: polygon(8% 48%, 22% 34%, 42% 54%, 78% 14%, 94% 28%, 43% 86%);
+  visibility: hidden;
+}
+
+.markdown-rich-surface input[type="checkbox"]:checked {
+  border-color: #2f5d7c;
+  background: #2f5d7c;
+}
+
+.markdown-rich-surface input[type="checkbox"]:checked::before {
+  visibility: visible;
+}
+
+.markdown-rich-surface input[type="checkbox"]:focus-visible {
+  outline: 0.12em solid #2f5d7c;
+  outline-offset: -0.25em;
+}
+
+.markdown-rich-surface input[type="checkbox"]:checked:focus-visible {
+  outline-color: #fff;
+}
+
+@media (forced-colors: active) {
+  .markdown-rich-surface input[type="checkbox"] {
+    appearance: auto;
+    accent-color: auto;
+  }
+
+  .markdown-rich-surface input[type="checkbox"]::before {
+    content: none;
+  }
 }
 
 .markdown-rich-surface blockquote {
