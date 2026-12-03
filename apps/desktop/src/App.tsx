@@ -24,6 +24,7 @@ import {
 import {
   type Note,
   type NoteStore,
+  type AccountNoteStore,
   NOTE_STORE_CHANGED_EVENT,
   NOTE_SCHEMA_VERSION,
   type StorageSettings,
@@ -295,7 +296,17 @@ function DeleteConfirmationModal({
   );
 }
 
-export default function App() {
+type AppProps = {
+  accountStore?: AccountNoteStore;
+  accountActions?: React.ReactNode;
+  onLeaveAccount?: () => void;
+  onOpenAccount?: () => void;
+  onKeepAccountNotesLocally?: (userId: string) => Promise<void>;
+};
+
+export default function App({ accountStore, accountActions, onLeaveAccount, onOpenAccount, onKeepAccountNotesLocally }: AppProps) {
+  const loadStore = accountStore?.load ?? loadNoteStore;
+  const saveStore = accountStore?.save ?? saveNoteStore;
   const [launchContext] = useState(getLaunchContext);
   const viewMode = launchContext.viewMode;
   const [notes, setNotes] = useState<Note[]>([]);
@@ -345,7 +356,7 @@ export default function App() {
 
     const restoreStore = async () => {
       try {
-        const store = await loadNoteStore();
+        const store = await loadStore();
         const restoredNotes = sortByUpdatedAt(
           store.notes.filter((note) => note.deletedAt === null),
         );
@@ -390,7 +401,7 @@ export default function App() {
     return () => {
       isMounted = false;
     };
-  }, []);
+  }, [launchContext, loadStore]);
 
   useEffect(() => {
     if (!hasLoadedStore) return;
@@ -400,7 +411,7 @@ export default function App() {
 
     const reloadStoredNotes = async () => {
       try {
-        const store = await loadNoteStore();
+        const store = await loadStore();
         if (!isSubscribed) return;
 
         if (hasPendingSave) {
@@ -455,6 +466,15 @@ export default function App() {
       void reloadStoredNotes();
     };
 
+    if (accountStore) {
+      const unsubscribe = accountStore.subscribe(handleBrowserStorageChange);
+      if (!hasPendingSave) void reloadStoredNotes();
+      return () => {
+        isSubscribed = false;
+        unsubscribe();
+      };
+    }
+
     if (isTauriRuntime()) {
       void listen(NOTE_STORE_CHANGED_EVENT, () => {
         void reloadStoredNotes();
@@ -479,9 +499,11 @@ export default function App() {
       window.removeEventListener("storage", handleBrowserStorageChange);
     };
   }, [
+    accountStore,
     hasLoadedStore,
     hasPendingSave,
     launchContext.requestedNoteId,
+    loadStore,
     selectedNoteId,
   ]);
 
@@ -493,7 +515,7 @@ export default function App() {
 
     if (isTauriRuntime()) {
       void listen<{ noteId: string }>("memo-select-note", ({ payload }) => {
-        if (isSubscribed && payload.noteId) {
+        if (isSubscribed && payload.noteId && !accountStore) {
           setSelectedNoteId(payload.noteId);
           setFullPanel("editor");
         }
@@ -506,7 +528,7 @@ export default function App() {
       isSubscribed = false;
       unlistenSelectEvent?.();
     };
-  }, [viewMode]);
+  }, [accountStore, viewMode]);
 
   useEffect(() => {
     if (
@@ -710,7 +732,7 @@ export default function App() {
     saveTimerRef.current = window.setTimeout(() => {
       const store = toPersistableStore(notes, selectedNoteId);
 
-      void saveNoteStore(store)
+      void saveStore(store)
         .then(() => {
           if (saveVersionRef.current !== saveVersion) return;
 
@@ -735,6 +757,7 @@ export default function App() {
     hasPendingSave,
     notes,
     saveAttempt,
+    saveStore,
     selectedNoteId,
   ]);
 
@@ -768,7 +791,7 @@ export default function App() {
           ? {
               ...note,
               ...updates,
-              updatedAt: new Date().toISOString(),
+              updatedAt: new Date(Math.max(Date.now(), Date.parse(note.updatedAt) + 1)).toISOString(),
             }
           : note,
       ),
@@ -838,7 +861,7 @@ export default function App() {
   };
 
   const reloadFromStorage = async (preferredNoteId: string) => {
-    const store = await loadNoteStore();
+    const store = await loadStore();
     const restoredNotes = sortByUpdatedAt(
       store.notes.filter((note) => note.deletedAt === null),
     );
@@ -929,7 +952,7 @@ export default function App() {
     setSaveStatus("saving");
 
     try {
-      await saveNoteStore(toPersistableStore(nextNotes, nextSelectedNoteId));
+      await saveStore(toPersistableStore(nextNotes, nextSelectedNoteId));
       setNotes(nextNotes);
       setSelectedNoteId(nextSelectedNoteId);
       setHasPendingSave(false);
@@ -952,7 +975,7 @@ export default function App() {
 
     try {
       setSaveStatus("saving");
-      await saveNoteStore(toPersistableStore(notes, selectedNoteId));
+      await saveStore(toPersistableStore(notes, selectedNoteId));
       setHasPendingSave(false);
       setSaveStatus("saved");
       return true;
@@ -960,6 +983,12 @@ export default function App() {
       setSaveStatus("failed");
       return false;
     }
+  };
+
+  const switchWorkspace = async (switchTo: () => void) => {
+    if (isDeleting || deleteTargetId !== null) return;
+    if (hasPendingSave && !(await persistCurrentStore())) return;
+    switchTo();
   };
 
   const handleOpenFullMemoWindow = async () => {
@@ -1248,11 +1277,18 @@ export default function App() {
           <div className="brand-lockup">
             <img className="brand-logo" src={brandLogo} alt="" draggable={false} />
             <h1>스미듯</h1>
-            <span className="brand-context">전체 메모</span>
+            <span className="brand-context">
+              {accountStore ? "계정 메모" : "전체 메모"}
+            </span>
           </div>
           <div className="drag-region" />
           <div className="header-actions">
-            {fullPanel === "editor" && (
+            {onLeaveAccount && (
+              <button className="text-button" type="button" onClick={() => { void switchWorkspace(onLeaveAccount); }}>
+                로컬 메모
+              </button>
+            )}
+            {!accountStore && fullPanel === "editor" && (
               <>
                 <button
                   className="text-button"
@@ -1322,6 +1358,7 @@ export default function App() {
         </header>
 
         <aside className="memo-sidebar">
+          {accountActions}
           <label className="field-label" htmlFor="memo-search">
             메모 검색
           </label>
@@ -1368,6 +1405,8 @@ export default function App() {
             isFolderChangeAvailable={storageSettings !== null}
             isChangingFolder={isChangingFolder}
             folderError={folderError}
+            onOpenAccount={onOpenAccount ? () => { void switchWorkspace(onOpenAccount); } : undefined}
+            onKeepAccountNotesLocally={onKeepAccountNotesLocally}
             onChangeFolder={() => {
               void handleChangeFolder();
             }}

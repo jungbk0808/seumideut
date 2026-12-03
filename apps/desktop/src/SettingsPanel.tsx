@@ -9,6 +9,8 @@ type SettingsPanelProps = {
   isChangingFolder: boolean;
   folderError: string | null;
   onChangeFolder: () => void;
+  onOpenAccount?: () => void;
+  onKeepAccountNotesLocally?: (userId: string) => Promise<void>;
 };
 
 export function SettingsPanel({
@@ -17,12 +19,14 @@ export function SettingsPanel({
   isChangingFolder,
   folderError,
   onChangeFolder,
+  onOpenAccount,
+  onKeepAccountNotesLocally,
 }: SettingsPanelProps) {
   return (
     <section className="settings-panel" aria-label="설정">
       <h2 className="settings-title">설정</h2>
       <Suspense fallback={<p className="settings-help">계정 정보를 불러오는 중...</p>}>
-        <AccountPanel />
+        <AccountPanel onOpenAccount={onOpenAccount} onKeepAccountNotesLocally={onKeepAccountNotesLocally} />
       </Suspense>
 
       <div className="settings-section">

@@ -22,6 +22,12 @@ export type NoteStore = {
   selectedNoteId: string | null;
 };
 
+export type AccountNoteStore = {
+  load: () => Promise<NoteStore>;
+  save: (store: NoteStore) => Promise<void>;
+  subscribe: (listener: () => void) => () => void;
+};
+
 const BROWSER_STORE_KEY = "memo-app:note-store";
 
 export const emptyNoteStore: NoteStore = {
@@ -59,7 +65,9 @@ function normalizeNote(value: unknown): Note | null {
     updatedAt: toStringValue(value.updatedAt, now),
     deletedAt: toNullableString(value.deletedAt),
     isPinned: typeof value.isPinned === "boolean" ? value.isPinned : false,
-    schemaVersion: NOTE_SCHEMA_VERSION,
+    schemaVersion: typeof value.schemaVersion === "number" &&
+      Number.isInteger(value.schemaVersion) && value.schemaVersion > 0
+      ? value.schemaVersion : NOTE_SCHEMA_VERSION,
   };
 }
 
