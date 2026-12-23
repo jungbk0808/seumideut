@@ -6,6 +6,7 @@ export function NoteTransferDialog({
   action,
   disabled = false,
   busy = false,
+  destructive = false,
   onConfirm,
   onCancel,
 }: {
@@ -14,6 +15,7 @@ export function NoteTransferDialog({
   action: string;
   disabled?: boolean;
   busy?: boolean;
+  destructive?: boolean;
   onConfirm: () => void;
   onCancel: () => void;
 }) {
@@ -38,7 +40,7 @@ export function NoteTransferDialog({
       {children}
       <div className="delete-modal-actions">
         <button className="text-button" type="button" disabled={busy} onClick={onCancel}>취소</button>
-        <button className="text-button note-transfer-confirm" type="button"
+        <button className={destructive ? "danger-button note-transfer-danger" : "text-button note-transfer-confirm"} type="button"
           disabled={busy || disabled} onClick={onConfirm}>
           {action}
         </button>

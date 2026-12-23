@@ -74,11 +74,11 @@ const WINDOW_SIZES: Record<ViewMode, { width: number; height: number; minWidth: 
   widget: WIDGET_WINDOW_SIZE,
 };
 
-function createEmptyNote(): Note {
+function createEmptyNote(cloud = false): Note {
   const now = new Date().toISOString();
 
   return {
-    id: crypto.randomUUID(),
+    id: `${cloud ? "cloud:" : ""}${crypto.randomUUID()}`,
     title: "",
     content: "",
     createdAt: now,
@@ -298,13 +298,14 @@ function DeleteConfirmationModal({
 
 type AppProps = {
   accountStore?: AccountNoteStore;
-  accountActions?: React.ReactNode;
-  onLeaveAccount?: () => void;
-  onOpenAccount?: () => void;
+  cloudDefaults?: boolean;
+  storageIcon?: (note: Note) => React.ReactNode;
+  noteStorage?: (note: Note, flush: () => Promise<boolean>, select: (id: string) => Promise<void>) => React.ReactNode;
+  onPendingEdit?: (pending: boolean) => void;
   onKeepAccountNotesLocally?: (userId: string) => Promise<void>;
 };
 
-export default function App({ accountStore, accountActions, onLeaveAccount, onOpenAccount, onKeepAccountNotesLocally }: AppProps) {
+export default function App({ accountStore, cloudDefaults = false, storageIcon, noteStorage, onPendingEdit, onKeepAccountNotesLocally }: AppProps) {
   const loadStore = accountStore?.load ?? loadNoteStore;
   const saveStore = accountStore?.save ?? saveNoteStore;
   const [launchContext] = useState(getLaunchContext);
@@ -341,6 +342,7 @@ export default function App({ accountStore, accountActions, onLeaveAccount, onOp
   const [titleDraft, setTitleDraft] = useState("");
   const saveTimerRef = useRef<number | null>(null);
   const saveVersionRef = useRef(0);
+  const dirtyNotesRef = useRef(new Set<string>());
   const deleteTriggerRef = useRef<HTMLButtonElement | null>(null);
   const widgetTitleRef = useRef<HTMLInputElement>(null);
   const fullTitleRef = useRef<HTMLInputElement>(null);
@@ -350,6 +352,24 @@ export default function App({ accountStore, accountActions, onLeaveAccount, onOp
   notesRef.current = notes;
   const selectedNoteIdRef = useRef(selectedNoteId);
   selectedNoteIdRef.current = selectedNoteId;
+  const saveChanges = (notesToSave: Note[], selection: string) => {
+    const store = toPersistableStore(notesToSave, selection);
+    if (accountStore) {
+      store.notes = store.notes.filter((note) =>
+        dirtyNotesRef.current.has(note.id) || note.id === store.selectedNoteId,
+      );
+    }
+    return saveStore(store);
+  };
+
+  useEffect(() => () => {
+    // Another window can sign out while this editor still has a debounced
+    // change. Keep that draft in the old account cache for the next sign-in.
+    if (!accountStore || dirtyNotesRef.current.size === 0) return;
+    const store = toPersistableStore(notesRef.current, selectedNoteIdRef.current);
+    store.notes = store.notes.filter((note) => dirtyNotesRef.current.has(note.id));
+    void accountStore.save(store).catch(() => {});
+  }, [accountStore]);
 
   useEffect(() => {
     let isMounted = true;
@@ -365,7 +385,7 @@ export default function App({ accountStore, accountActions, onLeaveAccount, onOp
         const shouldCreateDraft =
           launchContext.viewMode === "widget" &&
           (launchContext.forceNewNote || restoredNotes.length === 0);
-        const draftNote = shouldCreateDraft ? createEmptyNote() : null;
+        const draftNote = shouldCreateDraft ? createEmptyNote(cloudDefaults) : null;
         const startupNotes = draftNote ? [draftNote, ...restoredNotes] : restoredNotes;
         const startupSelectedNoteId = draftNote
           ? draftNote.id
@@ -382,7 +402,7 @@ export default function App({ accountStore, accountActions, onLeaveAccount, onOp
           setEditingTitleNoteId(draftNote.id);
         }
       } catch {
-        const fallbackNote = createEmptyNote();
+        const fallbackNote = createEmptyNote(cloudDefaults);
 
         if (!isMounted) return;
 
@@ -401,7 +421,7 @@ export default function App({ accountStore, accountActions, onLeaveAccount, onOp
     return () => {
       isMounted = false;
     };
-  }, [launchContext, loadStore]);
+  }, [cloudDefaults, launchContext, loadStore]);
 
   useEffect(() => {
     if (!hasLoadedStore) return;
@@ -441,13 +461,9 @@ export default function App({ accountStore, accountActions, onLeaveAccount, onOp
         if (currentDraft && !store.notes.some((note) => note.id === currentDraft.id)) {
           restoredNotes.unshift(currentDraft);
         }
-        const fallbackSelectedNoteId =
-          selectedNoteId ||
-          launchContext.requestedNoteId ||
-          store.selectedNoteId ||
-          restoredNotes[0]?.id;
         const nextSelectedNoteId =
-          restoredNotes.find((note) => note.id === fallbackSelectedNoteId)?.id ??
+          [selectedNoteId, launchContext.requestedNoteId, store.selectedNoteId]
+            .find((id): id is string => Boolean(id && restoredNotes.some((note) => note.id === id))) ??
           restoredNotes[0]?.id ??
           "";
 
@@ -466,20 +482,15 @@ export default function App({ accountStore, accountActions, onLeaveAccount, onOp
       void reloadStoredNotes();
     };
 
-    if (accountStore) {
-      const unsubscribe = accountStore.subscribe(handleBrowserStorageChange);
-      if (!hasPendingSave) void reloadStoredNotes();
-      return () => {
-        isSubscribed = false;
-        unsubscribe();
-      };
-    }
+    const unsubscribeAccount = accountStore?.subscribe(handleBrowserStorageChange);
+    if (accountStore && !hasPendingSave) void reloadStoredNotes();
 
     if (isTauriRuntime()) {
       void listen(NOTE_STORE_CHANGED_EVENT, () => {
         void reloadStoredNotes();
       }).then((unlisten) => {
-        unlistenTauriEvent = unlisten;
+        if (isSubscribed) unlistenTauriEvent = unlisten;
+        else unlisten();
       });
     }
 
@@ -491,6 +502,7 @@ export default function App({ accountStore, accountActions, onLeaveAccount, onOp
 
     return () => {
       isSubscribed = false;
+      unsubscribeAccount?.();
       unlistenTauriEvent?.();
       window.removeEventListener(
         NOTE_STORE_CHANGED_EVENT,
@@ -515,7 +527,7 @@ export default function App({ accountStore, accountActions, onLeaveAccount, onOp
 
     if (isTauriRuntime()) {
       void listen<{ noteId: string }>("memo-select-note", ({ payload }) => {
-        if (isSubscribed && payload.noteId && !accountStore) {
+        if (isSubscribed && payload.noteId) {
           setSelectedNoteId(payload.noteId);
           setFullPanel("editor");
         }
@@ -528,7 +540,7 @@ export default function App({ accountStore, accountActions, onLeaveAccount, onOp
       isSubscribed = false;
       unlistenSelectEvent?.();
     };
-  }, [accountStore, viewMode]);
+  }, [viewMode]);
 
   useEffect(() => {
     if (
@@ -730,12 +742,12 @@ export default function App({ accountStore, accountActions, onLeaveAccount, onOp
     saveVersionRef.current = saveVersion;
 
     saveTimerRef.current = window.setTimeout(() => {
-      const store = toPersistableStore(notes, selectedNoteId);
-
-      void saveStore(store)
+      void saveChanges(notes, selectedNoteId)
         .then(() => {
           if (saveVersionRef.current !== saveVersion) return;
 
+          dirtyNotesRef.current.clear();
+          onPendingEdit?.(false);
           setSaveStatus("saved");
           setHasPendingSave(false);
         })
@@ -777,7 +789,10 @@ export default function App({ accountStore, accountActions, onLeaveAccount, onOp
     [selectedNote?.content],
   );
 
-  const markStoreDirty = () => {
+  const markStoreDirty = (id: string) => {
+    dirtyNotesRef.current.add(id);
+    saveVersionRef.current += 1;
+    onPendingEdit?.(true);
     setHasPendingSave(true);
     setSaveStatus("saving");
   };
@@ -796,7 +811,7 @@ export default function App({ accountStore, accountActions, onLeaveAccount, onOp
           : note,
       ),
     );
-    markStoreDirty();
+    markStoreDirty(selectedNote.id);
   };
 
   const handleCreateWidgetNote = () => {
@@ -806,14 +821,14 @@ export default function App({ accountStore, accountActions, onLeaveAccount, onOp
   const handleCreateFullNote = () => {
     if (!hasLoadedStore) return;
 
-    const draftNote = createEmptyNote();
+    const draftNote = createEmptyNote(cloudDefaults);
     newFullNoteToFocusRef.current = draftNote.id;
     setNotes((currentNotes) => [draftNote, ...currentNotes]);
     setSelectedNoteId(draftNote.id);
     setSearchQuery("");
     setMarkdownViewMode("preview");
     setFullPanel("editor");
-    markStoreDirty();
+    markStoreDirty(draftNote.id);
   };
 
   const handleSelectNote = (noteId: string) => {
@@ -952,7 +967,10 @@ export default function App({ accountStore, accountActions, onLeaveAccount, onOp
     setSaveStatus("saving");
 
     try {
-      await saveStore(toPersistableStore(nextNotes, nextSelectedNoteId));
+      dirtyNotesRef.current.add(targetNote.id);
+      await saveChanges(nextNotes, nextSelectedNoteId);
+      dirtyNotesRef.current.clear();
+      onPendingEdit?.(false);
       setNotes(nextNotes);
       setSelectedNoteId(nextSelectedNoteId);
       setHasPendingSave(false);
@@ -975,7 +993,11 @@ export default function App({ accountStore, accountActions, onLeaveAccount, onOp
 
     try {
       setSaveStatus("saving");
-      await saveStore(toPersistableStore(notes, selectedNoteId));
+      const saveVersion = ++saveVersionRef.current;
+      await saveChanges(notes, selectedNoteId);
+      if (saveVersion !== saveVersionRef.current) return false;
+      dirtyNotesRef.current.clear();
+      onPendingEdit?.(false);
       setHasPendingSave(false);
       setSaveStatus("saved");
       return true;
@@ -983,12 +1005,6 @@ export default function App({ accountStore, accountActions, onLeaveAccount, onOp
       setSaveStatus("failed");
       return false;
     }
-  };
-
-  const switchWorkspace = async (switchTo: () => void) => {
-    if (isDeleting || deleteTargetId !== null) return;
-    if (hasPendingSave && !(await persistCurrentStore())) return;
-    switchTo();
   };
 
   const handleOpenFullMemoWindow = async () => {
@@ -1277,23 +1293,18 @@ export default function App({ accountStore, accountActions, onLeaveAccount, onOp
           <div className="brand-lockup">
             <img className="brand-logo" src={brandLogo} alt="" draggable={false} />
             <h1>스미듯</h1>
-            <span className="brand-context">
-              {accountStore ? "계정 메모" : "전체 메모"}
-            </span>
+            <span className="brand-context">전체 메모</span>
           </div>
           <div className="drag-region" />
           <div className="header-actions">
-            {onLeaveAccount && (
-              <button className="text-button" type="button" onClick={() => { void switchWorkspace(onLeaveAccount); }}>
-                로컬 메모
-              </button>
-            )}
-            {!accountStore && fullPanel === "editor" && (
+            {fullPanel === "editor" && (
               <>
                 <button
                   className="text-button"
                   type="button"
-                  onClick={() => setFullPanel("settings")}
+                  onClick={async () => {
+                    if (!hasPendingSave || await persistCurrentStore()) setFullPanel("settings");
+                  }}
                 >
                   설정
                 </button>
@@ -1358,7 +1369,6 @@ export default function App({ accountStore, accountActions, onLeaveAccount, onOp
         </header>
 
         <aside className="memo-sidebar">
-          {accountActions}
           <label className="field-label" htmlFor="memo-search">
             메모 검색
           </label>
@@ -1386,7 +1396,10 @@ export default function App({ accountStore, accountActions, onLeaveAccount, onOp
                   key={note.id}
                   onClick={() => handleSelectNote(note.id)}
                 >
-                  <strong>{getNoteTitle(note)}</strong>
+                  <span className="memo-list-title">
+                    <strong>{getNoteTitle(note)}</strong>
+                    {storageIcon?.(note)}
+                  </span>
                   <span>{formatRelativeTime(note.updatedAt)}</span>
                   <small>{getPreview(note)}</small>
                 </button>
@@ -1405,7 +1418,6 @@ export default function App({ accountStore, accountActions, onLeaveAccount, onOp
             isFolderChangeAvailable={storageSettings !== null}
             isChangingFolder={isChangingFolder}
             folderError={folderError}
-            onOpenAccount={onOpenAccount ? () => { void switchWorkspace(onOpenAccount); } : undefined}
             onKeepAccountNotesLocally={onKeepAccountNotesLocally}
             onChangeFolder={() => {
               void handleChangeFolder();
@@ -1464,9 +1476,16 @@ export default function App({ accountStore, accountActions, onLeaveAccount, onOp
                 </button>
               </div>
 
-              <div className="full-status-row" aria-live="polite">
-                {saveStatusContent}
-                <span>
+              <div className="full-status-row">
+                <div className="full-status-info">
+                  <span aria-live="polite">{saveStatusContent}</span>
+                  {noteStorage?.(
+                    selectedNote,
+                    () => hasPendingSave ? persistCurrentStore() : Promise.resolve(true),
+                    reloadFromStorage,
+                  )}
+                </div>
+                <span className="full-character-count" aria-live="polite">
                   공백 포함 {counts.withSpaces}자 / 제외 {counts.withoutSpaces}자
                 </span>
               </div>

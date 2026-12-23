@@ -1,35 +1,43 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import App from "../App";
-import { loadNoteStore, saveNoteStore, type Note } from "../storage";
+import { loadNoteStore, saveNoteStore, type AccountNoteStore, type Note } from "../storage";
 import { createAccountNotes, remoteAccountNotes } from "./accountNotes";
 import { getAuthController } from "./auth";
 import { getSupabaseClient } from "./client";
 import { readSupabaseConfig } from "./config";
-import { findImportableNotes, fromRow, mergeAccountNotes, planLocalCopies, syncNotes } from "./noteSync";
-import type { AuthUser } from "./authController";
-import { ImportNotesDialog } from "./ImportNotesDialog";
+import {
+  cloudDisplayId, cloudNoteId, compareNotes, desktopNoteStore, fromRow, mergeAccountNotes,
+  noteFingerprint, planLocalCopies, sameNoteContent, stopCloudSync, syncNotes, type CloudState,
+} from "./noteSync";
+import { NoteStorageIcon, NoteSyncControls } from "./NoteSyncControls";
 
-const SYNC_INTERVAL_MS = 15_000;
-const SYNC_EDIT_DELAY_MS = 500;
-const SYNC_REQUEST_TIMEOUT_MS = 20_000;
-type SyncStatus = "syncing" | "synced" | "failed";
-const syncMessages: Record<SyncStatus, string> = {
-  syncing: "계정 메모 동기화 중…",
-  synced: "계정 메모 동기화됨",
-  failed: "동기화 대기 중 · 연결되면 다시 시도해요",
-};
+const POLL_MS = 15_000;
+const REQUEST_TIMEOUT_MS = 20_000;
 
-function AccountWorkspace({ user, onLeave }: { user: AuthUser; onLeave: () => void }) {
-  const userId = user.id;
+function AccountWorkspace({ userId }: { userId: string }) {
   const project = readSupabaseConfig(import.meta.env)!;
   const account = useMemo(() => createAccountNotes(project.url, userId), [project.url, userId]);
-  const [status, setStatus] = useState<SyncStatus>("syncing");
-  const [importMessage, setImportMessage] = useState("");
-  const [isImporting, setIsImporting] = useState(false);
-  const [importCandidates, setImportCandidates] = useState<Note[] | null>(null);
-  const [loadingCandidates, setLoadingCandidates] = useState(false);
+  const [confirmed, setConfirmed] = useState(new Map<string, Note>());
   const retry = useRef<() => void>(() => {});
   const lifetimeRef = useRef<AbortController>();
+  const auth = getAuthController();
+
+  const store = useMemo<AccountNoteStore>(() => ({
+    load: async () => desktopNoteStore(await loadNoteStore(), account.snapshot()),
+    async save(incoming) {
+      const cloud: Note[] = [];
+      const local: Note[] = [];
+      for (const note of incoming.notes) {
+        const remoteId = cloudNoteId(note.id);
+        if (remoteId) cloud.push({ ...note, id: remoteId });
+        else local.push(note);
+      }
+      const selectedCloud = incoming.selectedNoteId ? cloudNoteId(incoming.selectedNoteId) : null;
+      if (local.length) await saveNoteStore({ ...incoming, notes: local, selectedNoteId: selectedCloud ? null : incoming.selectedNoteId });
+      if (cloud.length) await account.store.save({ ...incoming, notes: cloud, selectedNoteId: selectedCloud });
+    },
+    subscribe: account.store.subscribe,
+  }), [account]);
 
   useEffect(() => {
     const lifetime = new AbortController();
@@ -37,28 +45,24 @@ function AccountWorkspace({ user, onLeave }: { user: AuthUser; onLeave: () => vo
     let running = false;
     let queued = false;
     let timer: number | undefined;
-
     const run = async () => {
+      if (lifetime.signal.aborted || auth.getSnapshot().user?.id !== userId) return;
       if (running) {
         queued = true;
         return;
       }
       running = true;
-      setStatus("syncing");
-      const request = new AbortController();
-      const abortRequest = () => request.abort();
-      lifetime.signal.addEventListener("abort", abortRequest, { once: true });
-      const timeout = window.setTimeout(abortRequest, SYNC_REQUEST_TIMEOUT_MS);
-      let settled = false;
+      const ack = new Map<string, Note>();
       try {
-        const remote = remoteAccountNotes(getSupabaseClient()!, userId, request.signal);
-        settled = await syncNotes(remote, account, request.signal);
-        if (!lifetime.signal.aborted) setStatus(settled ? "synced" : "failed");
+        const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]);
+        const remote = remoteAccountNotes(getSupabaseClient()!, userId, signal);
+        await syncNotes(remote, account, signal, (note) => ack.set(note.id, note));
       } catch {
-        if (!lifetime.signal.aborted) setStatus("failed");
+        // Keep local edits queued for the next sync attempt.
       } finally {
-        window.clearTimeout(timeout);
-        lifetime.signal.removeEventListener("abort", abortRequest);
+        if (ack.size && !lifetime.signal.aborted) {
+          setConfirmed((previous) => new Map([...previous, ...ack]));
+        }
         running = false;
         if (queued && !lifetime.signal.aborted) {
           queued = false;
@@ -68,13 +72,13 @@ function AccountWorkspace({ user, onLeave }: { user: AuthUser; onLeave: () => vo
     };
     const schedule = () => {
       window.clearTimeout(timer);
-      timer = window.setTimeout(() => { void run(); }, SYNC_EDIT_DELAY_MS);
+      timer = window.setTimeout(() => { void run(); }, 500);
     };
-    const unsubscribe = account.onEdit(schedule);
     retry.current = schedule;
+    const unsubscribe = account.onEdit(schedule);
     window.addEventListener("online", schedule);
     window.addEventListener("focus", schedule);
-    const interval = window.setInterval(schedule, SYNC_INTERVAL_MS);
+    const interval = window.setInterval(schedule, POLL_MS);
     schedule();
     return () => {
       lifetime.abort();
@@ -84,114 +88,110 @@ function AccountWorkspace({ user, onLeave }: { user: AuthUser; onLeave: () => vo
       window.removeEventListener("online", schedule);
       window.removeEventListener("focus", schedule);
     };
-  }, [account, userId]);
+  }, [account, auth, userId]);
 
-  const openImport = async () => {
-    const lifetime = lifetimeRef.current;
-    if (!lifetime || loadingCandidates) return;
-    setLoadingCandidates(true);
-    setImportMessage("");
-    try {
-      const local = await loadNoteStore();
-      if (lifetime.signal.aborted) return;
-      const notes = findImportableNotes(local.notes, account.read())
-        .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
-      if (notes.length) setImportCandidates(notes);
-      else setImportMessage("새로 가져올 로컬 메모가 없어요.");
-    } catch {
-      if (!lifetime.signal.aborted) setImportMessage("로컬 메모를 불러오지 못했어요.");
-    } finally {
-      if (!lifetime.signal.aborted) setLoadingCandidates(false);
-    }
+  const stateFor = (note: Note): CloudState => {
+    const id = cloudNoteId(note.id);
+    if (!id) return "local";
+    const ack = confirmed.get(id);
+    return ack && compareNotes(note, ack) === 0 ? "synced" : "pending";
   };
-
-  const importLocal = async (selectedIds: Set<string>) => {
+  const requestSignal = () => {
     const lifetime = lifetimeRef.current;
-    if (!lifetime || lifetime.signal.aborted || isImporting || selectedIds.size === 0) return;
-    setImportCandidates(null);
-    setIsImporting(true);
-    setImportMessage("");
-    const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(SYNC_REQUEST_TIMEOUT_MS)]);
-    let imported = 0;
-    try {
-      const local = await loadNoteStore();
-      signal.throwIfAborted();
-      const notes = findImportableNotes(local.notes.filter((note) => selectedIds.has(note.id)), account.read());
-      const remote = remoteAccountNotes(getSupabaseClient()!, userId, signal);
-      for (const note of notes) {
-        signal.throwIfAborted();
-        if (await remote.insert(note)) {
-          signal.throwIfAborted();
-          imported++;
-          await account.merge([note]);
-        }
-      }
-      setImportMessage(imported ? `로컬 메모 ${imported}개를 계정 메모에 복사했어요.` : "새로 가져올 로컬 메모가 없어요.");
-    } catch {
-      if (!lifetime.signal.aborted) {
-        setImportMessage(imported
-          ? `${imported}개를 복사했어요. 나머지를 가져오려면 다시 시도해 주세요.`
-          : "로컬 메모를 가져오지 못했어요. 다시 시도해 주세요.");
-      }
-    } finally {
-      if (!lifetime.signal.aborted) {
-        setIsImporting(false);
-        retry.current();
-      }
+    if (!lifetime || lifetime.signal.aborted || auth.getSnapshot().user?.id !== userId) {
+      throw new Error("Account unavailable");
     }
+    return AbortSignal.any([lifetime.signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]);
+  };
+  const start = async (localId: string) => {
+    const signal = requestSignal();
+    const local = await loadNoteStore();
+    const note = local.notes.find((entry) => entry.id === localId && entry.deletedAt === null);
+    if (!note) throw new Error("Local note unavailable");
+    signal.throwIfAborted();
+    // Serialize enable requests from different windows. A fresh upload ID keeps
+    // earlier cloud tombstones effective if the user enables sync again.
+    return navigator.locks.request(`memo-enable:${userId}:${localId}`, async () => {
+      signal.throwIfAborted();
+      const snapshot = account.snapshot();
+      const linked = snapshot.notes.find((entry) => entry.deletedAt === null && snapshot.links?.[entry.id]?.id === localId);
+      if (linked) return cloudDisplayId(linked.id);
+      const id = crypto.randomUUID();
+      const fingerprint = await noteFingerprint(note);
+      signal.throwIfAborted();
+      await account.merge([{ ...note, id }], id, { remote: id, local: { id: localId, fingerprint } });
+      retry.current();
+      return cloudDisplayId(id);
+    });
+  };
+  const stop = async (id: string) => {
+    const signal = requestSignal();
+    const remoteId = cloudNoteId(id);
+    const snapshot = account.snapshot();
+    const cached = snapshot.notes.find((note) => note.id === remoteId && note.deletedAt === null);
+    if (!cached) throw new Error("Cloud note unavailable");
+    const remote = remoteAccountNotes(getSupabaseClient()!, userId, signal);
+    return stopCloudSync(cached, remote, async (copy) => {
+      const local = await loadNoteStore();
+      const link = snapshot.links?.[cached.id];
+      const originalId = link?.id ?? cached.id;
+      const original = local.notes.find((note) => note.id === originalId && note.deletedAt === null);
+      if (original && sameNoteContent(copy, original)) return original.id;
+      signal.throwIfAborted();
+      // Update the original only when it still matches the version linked on
+      // this PC. Keep independent local edits as a separate note.
+      if (link && original && await noteFingerprint(original) === link.fingerprint) {
+        copy = { ...copy, id: original.id };
+      }
+      signal.throwIfAborted();
+      const previous = local.notes.find((note) => note.id === copy.id);
+      if (previous?.deletedAt) copy = { ...copy, id: crypto.randomUUID() };
+      await saveNoteStore({ ...local, notes: [copy], selectedNoteId: copy.id });
+      return copy.id;
+    }, (tombstone) => account.merge([tombstone]), signal);
+  };
+  const keepAccountNotesLocally = async (ownerId: string) => {
+    if (ownerId !== userId) throw new Error("Account changed");
+    const signal = requestSignal();
+    const remote = remoteAccountNotes(getSupabaseClient()!, userId, signal);
+    const notes = mergeAccountNotes(account.read(), (await remote.list()).map(fromRow));
+    const local = await loadNoteStore();
+    const copies = await planLocalCopies(notes, local.notes, [project.url, ownerId]);
+    signal.throwIfAborted();
+    if (copies.length) await saveNoteStore({ ...local, notes: copies });
   };
 
   return (
-    <App
-      accountStore={account.store}
-      onLeaveAccount={onLeave}
-      accountActions={
-        <div className="settings-section account-sync">
-          {user.email && <span className="account-identity">{user.email}</span>}
-          <p className="settings-help" role="status">{syncMessages[status]}</p>
-          {status === "failed" && (
-            <button className="text-button" type="button" onClick={() => retry.current()}>다시 시도</button>
-          )}
-          <button className="text-button" type="button" onClick={() => { void openImport(); }}
-            disabled={status !== "synced" || loadingCandidates || isImporting}>
-            {isImporting ? "가져오는 중…" : "로컬 메모 가져오기"}
-          </button>
-          {importCandidates && (
-            <ImportNotesDialog notes={importCandidates} onCancel={() => setImportCandidates(null)}
-              onConfirm={(ids) => { void importLocal(ids); }} />
-          )}
-          {importMessage && <p className="settings-help" role="status">{importMessage}</p>}
-        </div>
-      }
+    <App accountStore={store} cloudDefaults onKeepAccountNotesLocally={keepAccountNotesLocally}
+      storageIcon={(note) => <NoteStorageIcon state={stateFor(note)} />}
+      noteStorage={(note, flush, select) => (
+        <NoteSyncControls key={note.id} state={stateFor(note)}
+          onStart={async () => {
+            if (!(await flush())) throw new Error("Unsaved note");
+            await select(await start(note.id));
+          }}
+          onStop={async () => {
+            if (!(await flush())) throw new Error("Unsaved note");
+            await select(await stop(note.id));
+          }}
+        />
+      )}
     />
   );
 }
 
 export default function FullMemoApp() {
   const auth = getAuthController();
-  const { user, phase } = useSyncExternalStore(auth.subscribe, auth.getSnapshot);
-  const [openedAccount, setOpenedAccount] = useState<string | null>(null);
-  useEffect(() => { void auth.initialize(); }, [auth]);
+  const { user } = useSyncExternalStore(auth.subscribe, auth.getSnapshot);
+  const [restored, setRestored] = useState(false);
+  const [localPending, setLocalPending] = useState(false);
   useEffect(() => {
-    if (openedAccount && user?.id !== openedAccount) setOpenedAccount(null);
-  }, [openedAccount, user?.id]);
+    let active = true;
+    void auth.initialize().finally(() => { if (active) setRestored(true); });
+    return () => { active = false; };
+  }, [auth]);
 
-  if (openedAccount && user?.id === openedAccount) {
-    return <AccountWorkspace key={user.id} user={user} onLeave={() => setOpenedAccount(null)} />;
-  }
-
-  const keepAccountNotesLocally = async (ownerId: string) => {
-    const project = readSupabaseConfig(import.meta.env)!;
-    const account = createAccountNotes(project.url, ownerId);
-    const remote = remoteAccountNotes(getSupabaseClient()!, ownerId, AbortSignal.timeout(SYNC_REQUEST_TIMEOUT_MS));
-    const rows = await remote.list();
-    const notes = mergeAccountNotes(account.read(), rows.map(fromRow));
-    const local = await loadNoteStore();
-    const copies = await planLocalCopies(notes, local.notes, [project.url, ownerId]);
-    if (auth.getSnapshot().user?.id !== ownerId) throw new Error("Account changed");
-    if (copies.length) await saveNoteStore({ ...local, notes: copies });
-  };
-
-  return <App onOpenAccount={user && phase === "ready" ? () => setOpenedAccount(user.id) : undefined}
-    onKeepAccountNotesLocally={keepAccountNotesLocally} />;
+  if (restored && user && !localPending) return <AccountWorkspace key={user.id} userId={user.id} />;
+  return <App onPendingEdit={setLocalPending} storageIcon={() => <NoteStorageIcon state="local" />}
+    noteStorage={() => <NoteSyncControls state="local" />} />;
 }

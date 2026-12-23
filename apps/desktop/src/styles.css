@@ -211,13 +211,6 @@ button {
   background: #f7f9fb;
 }
 
-.account-sync {
-  margin-bottom: 20px;
-}
-
-.account-sync > .text-button {
-  justify-self: start;
-}
 
 .field-label,
 .list-label {
@@ -303,6 +296,37 @@ button {
   font-weight: 700;
 }
 
+.memo-list-item .memo-list-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  color: #1f2933;
+}
+
+.memo-list-title strong {
+  flex: 1;
+}
+
+.note-storage-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 16px;
+  height: 16px;
+}
+
+.note-storage-local,
+.note-storage-pending {
+  color: #526476;
+}
+
+.note-storage-synced,
+.memo-list-item .note-storage-synced {
+  color: #215d7b;
+}
+
 .memo-list-item span,
 .memo-list-item small,
 .empty-list {
@@ -323,10 +347,59 @@ button {
   min-height: 0;
   position: relative;
   display: grid;
-  grid-template-rows: 48px minmax(0, 1fr) 44px 34px;
+  grid-template-rows: 48px minmax(0, 1fr) 44px minmax(34px, auto);
   gap: 10px;
   padding: 24px 28px 20px;
   background: #fbfcfd;
+}
+
+.note-sync-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-width: 0;
+}
+
+.note-sync-badge,
+.note-sync-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.note-sync-badge {
+  padding: 3px 7px;
+  border-radius: 5px;
+  font-size: 12px;
+  background: #ebeff2;
+}
+
+.note-sync-badge.note-storage-synced {
+  background: #e7f1f8;
+}
+
+.note-sync-warning {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  line-height: 1.6;
+}
+
+.note-sync-warning svg {
+  flex: none;
+  margin-top: 2px;
+  color: #a33c3c;
+}
+
+.note-transfer-danger {
+  color: #fff;
+  background: #a33c3c;
+}
+
+.note-transfer-danger:hover:not(:disabled) {
+  color: #fff;
+  background: #882f2f;
 }
 
 .full-title-input,
@@ -420,6 +493,18 @@ button {
 
 .full-status-row {
   padding: 0 18px;
+}
+
+.full-status-info {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  min-width: 0;
+}
+
+.full-character-count {
+  flex-shrink: 0;
 }
 
 .editor-actions {

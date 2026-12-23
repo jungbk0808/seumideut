@@ -53,12 +53,6 @@ export function mergeAccountNotes(current: Note[], incoming: Note[]) {
   return [...notes.values()];
 }
 
-export function findImportableNotes(local: Note[], accountNotes: Note[]) {
-  const known = new Set(accountNotes.map((note) => note.id));
-  return local.filter((note) => note.deletedAt === null && !known.has(note.id) &&
-    (note.title.trim() || note.content.trim()));
-}
-
 function copyFields(note: Note) {
   return JSON.stringify([note.title, note.content, note.isPinned, note.schemaVersion]);
 }

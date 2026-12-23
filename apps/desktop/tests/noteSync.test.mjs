@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { cloudDisplayId, desktopNoteStore, findImportableNotes, fromRow, mergeAccountNotes, noteFields, planLocalCopies, stopCloudSync, syncNotes } from "../src/cloud/noteSync.ts";
+import { cloudDisplayId, desktopNoteStore, fromRow, mergeAccountNotes, noteFields, planLocalCopies, stopCloudSync, syncNotes } from "../src/cloud/noteSync.ts";
 
 const first = "2026-11-21T01:00:00.000Z";
 const later = "2026-11-21T02:00:00.000Z";
@@ -69,14 +69,6 @@ test("retries a concurrent remote update without overwriting it from an old read
   assert.equal(await run(local, racing), false);
   assert.equal(await run(local, remote), true);
   assert.deepEqual(local.read(), [remoteEdit]);
-});
-
-test("copying local notes skips blank, deleted, and existing IDs, including tombstones", () => {
-  const available = note("new");
-  assert.deepEqual(findImportableNotes(
-    [available, note("shared"), note("removed"), note("empty", { title: "", content: " " }), note("old", { deletedAt: first })],
-    [note("shared"), note("removed", { deletedAt: first })],
-  ), [available]);
 });
 
 const storeWith = (notes) => ({ schemaVersion: 1, notes, selectedNoteId: null });

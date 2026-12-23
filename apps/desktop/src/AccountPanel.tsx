@@ -2,8 +2,7 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import { getAuthController } from "./cloud/auth";
 import { NoteTransferDialog } from "./NoteTransferDialog";
 
-export function AccountPanel({ onOpenAccount, onKeepAccountNotesLocally }: {
-  onOpenAccount?: () => void;
+export function AccountPanel({ onKeepAccountNotesLocally }: {
   onKeepAccountNotesLocally?: (userId: string) => Promise<void>;
 }) {
   const controller = getAuthController();
@@ -66,13 +65,8 @@ export function AccountPanel({ onOpenAccount, onKeepAccountNotesLocally }: {
         )}
         <p className="settings-help">
           {phase === "unconfigured" ? "로그인 연결 정보가 아직 설정되지 않았어요. 로컬 메모는 계속 사용할 수 있어요."
-            : "계정 메모에서 작성한 메모는 같은 Google 계정으로 동기화됩니다."}
+            : "로그인하면 새 메모를 클라우드에 저장하고 같은 Google 계정으로 동기화해요."}
         </p>
-        {user && onOpenAccount && (
-          <button className="text-button" type="button" disabled={busy} onClick={onOpenAccount}>
-            계정 메모 열기
-          </button>
-        )}
         {error && <p className="settings-error" role="alert">{error}</p>}
       </div>
       {confirmLogout && user && (
