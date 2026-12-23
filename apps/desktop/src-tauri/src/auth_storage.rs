@@ -27,6 +27,16 @@ fn validate_key(key: &str) -> Result<(), String> {
     }
 }
 
+fn require_session_window(window: &WebviewWindow, key: &str) -> Result<(), String> {
+    let label = window.label();
+    if !key.ends_with("-code-verifier")
+        && (label == "main" || label == "widget" || label.starts_with("widget-"))
+    {
+        return Ok(());
+    }
+    require_auth_window(window)
+}
+
 #[cfg(windows)]
 fn crypt(data: &[u8], encrypt: bool) -> Result<Vec<u8>, String> {
     use windows_sys::Win32::{
@@ -116,7 +126,7 @@ pub fn auth_storage_get(
     key: String,
     lock: State<'_, AuthStorageLock>,
 ) -> Result<Option<String>, String> {
-    require_auth_window(&window)?;
+    require_session_window(&window, &key)?;
     validate_key(&key)?;
     let _guard = lock
         .0
@@ -138,7 +148,7 @@ pub fn auth_storage_set(
     value: Option<String>,
     lock: State<'_, AuthStorageLock>,
 ) -> Result<(), String> {
-    require_auth_window(&window)?;
+    require_session_window(&window, &key)?;
     validate_key(&key)?;
     let _guard = lock
         .0
