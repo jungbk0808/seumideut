@@ -11,18 +11,23 @@ const labels: Record<CloudState, string> = {
   synced: "클라우드 동기화됨",
 };
 
-export function NoteStorageIcon({ state, decorative = false }: { state: CloudState; decorative?: boolean }) {
+export function NoteStorageIcon({ state, decorative = false, neutral = false }: {
+  state: CloudState;
+  decorative?: boolean;
+  neutral?: boolean;
+}) {
+  const glyph = neutral && (state === "offline" || state === "failed") ? "pending" : state;
   return (
-    <span className={`note-storage-icon note-storage-${state}`}
+    <span className={`note-storage-icon note-storage-${glyph}`}
       title={decorative ? undefined : labels[state]}
       role={decorative ? undefined : "img"}
       aria-label={decorative ? undefined : labels[state]} aria-hidden={decorative || undefined}>
-      {state === "local" && (
+      {glyph === "local" && (
         <Cloud size={16} aria-hidden="true"><path d="M3 3l18 18" /></Cloud>
       )}
-      {(state === "pending" || state === "offline") && <RefreshCw size={14} aria-hidden="true" />}
-      {state === "failed" && <Cloud size={16} aria-hidden="true"><path d="m9 11 5 5m0-5-5 5" /></Cloud>}
-      {state === "synced" && (
+      {(glyph === "pending" || glyph === "offline") && <RefreshCw size={14} aria-hidden="true" />}
+      {glyph === "failed" && <Cloud size={16} aria-hidden="true"><path d="m9 11 5 5m0-5-5 5" /></Cloud>}
+      {glyph === "synced" && (
         <Cloud size={16} aria-hidden="true"><path d="m8.5 13 2.5 2.5 4.5-4.5" /></Cloud>
       )}
     </span>
@@ -53,7 +58,7 @@ export function NoteSyncControls({ state, onStart, onStop, onRetry }: {
   };
   return (
     <div className="note-sync-strip">
-      <div className={`note-sync-badge note-storage-${state}`} role="status">
+      <div className={`note-sync-badge note-storage-${state}`} role="status" title={labels[state]}>
         <NoteStorageIcon state={state} decorative />
         <span>{labels[state]}</span>
       </div>

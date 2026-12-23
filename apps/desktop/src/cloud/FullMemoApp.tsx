@@ -188,7 +188,7 @@ function AccountWorkspace({ userId }: { userId: string }) {
 
   return (
     <App accountStore={store} cloudDefaults onKeepAccountNotesLocally={keepAccountNotesLocally}
-      storageIcon={(note) => <NoteStorageIcon state={stateFor(note) === "offline" || stateFor(note) === "failed" ? "pending" : stateFor(note)} />}
+      storageIcon={(note) => <NoteStorageIcon state={stateFor(note)} neutral />}
       noteStorage={(note, flush, select) => (
         <NoteSyncControls key={note.id} state={stateFor(note)}
           onRetry={() => {
