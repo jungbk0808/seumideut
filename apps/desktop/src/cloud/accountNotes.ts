@@ -1,45 +1,58 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { emptyNoteStore, type AccountNoteStore, type Note, type NoteStore } from "../storage";
 import type { Database, NoteRow } from "./database.types";
-import { mergeAccountNotes, noteFields, type RemoteNotes } from "./noteSync";
+import { mergeAccountNotes, noteFields, type LocalNoteLink, type RemoteNotes } from "./noteSync";
+
+type AccountCache = NoteStore & { links?: Record<string, LocalNoteLink> };
 
 export function createAccountNotes(projectUrl: string, userId: string) {
   const key = `memo-app:account-notes:${projectUrl}:${userId}`;
   const listeners = new Set<() => void>();
   const edits = new Set<() => void>();
-  const read = (): NoteStore => {
+  const read = (): AccountCache => {
     const raw = localStorage.getItem(key);
     return raw === null ? emptyNoteStore : JSON.parse(raw);
   };
-  const merge = (notes: Note[], selectedId?: string | null) => {
-    const current = read();
-    const merged = mergeAccountNotes(current.notes, notes);
-    const selected = selectedId === undefined ? current.selectedNoteId : selectedId;
-    const next = {
-      ...current,
-      notes: merged,
-      selectedNoteId: merged.some((note) => note.id === selected && note.deletedAt === null)
-        ? selected : null,
+  const merge = (notes: Note[], selectedId?: string | null, link?: { remote: string; local: LocalNoteLink }) =>
+    navigator.locks.request(key, () => {
+      const current = read();
+      const merged = mergeAccountNotes(current.notes, notes);
+      const selected = selectedId === undefined ? current.selectedNoteId : selectedId;
+      const next = {
+        ...current,
+        notes: merged,
+        ...(link ? { links: { ...current.links, [link.remote]: link.local } } : {}),
+        selectedNoteId: merged.some((note) => note.id === selected && note.deletedAt === null)
+          ? selected : null,
+      };
+      if (JSON.stringify(next) === JSON.stringify(current)) return false;
+      localStorage.setItem(key, JSON.stringify(next));
+      listeners.forEach((listener) => listener());
+      return true;
+    });
+  const subscribe = (listener: () => void) => {
+    const acrossWindows = (event: StorageEvent) => {
+      if (event.key === key) listener();
     };
-    if (JSON.stringify(next) === JSON.stringify(current)) return false;
-    localStorage.setItem(key, JSON.stringify(next));
-    listeners.forEach((listener) => listener());
-    return true;
+    listeners.add(listener);
+    window.addEventListener("storage", acrossWindows);
+    return () => {
+      listeners.delete(listener);
+      window.removeEventListener("storage", acrossWindows);
+    };
   };
   const store: AccountNoteStore = {
     load: async () => read(),
     save: async (incoming) => {
-      if (merge(incoming.notes, incoming.selectedNoteId)) {
+      if (await merge(incoming.notes, incoming.selectedNoteId)) {
         edits.forEach((listener) => listener());
       }
     },
-    subscribe: (listener) => {
-      listeners.add(listener);
-      return () => { listeners.delete(listener); };
-    },
+    subscribe,
   };
   return {
     read: () => read().notes,
+    snapshot: read,
     merge,
     store,
     onEdit: (listener: () => void) => {
@@ -53,7 +66,7 @@ export function remoteAccountNotes(
   client: SupabaseClient<Database>,
   userId: string,
   signal: AbortSignal,
-): RemoteNotes {
+): RemoteNotes & { get: (id: string) => Promise<NoteRow | null> } {
   return {
     async list() {
       const rows: NoteRow[] = [];
@@ -68,6 +81,12 @@ export function remoteAccountNotes(
         rows.push(...data);
         cursor = data[data.length - 1].id;
       }
+    },
+    async get(id) {
+      const { data, error } = await client.from("notes").select("*")
+        .eq("user_id", userId).eq("id", id).abortSignal(signal).maybeSingle();
+      if (error) throw error;
+      return data;
     },
     async insert(note) {
       const { error } = await client.from("notes").insert({

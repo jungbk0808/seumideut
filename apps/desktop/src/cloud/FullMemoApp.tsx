@@ -123,7 +123,7 @@ function AccountWorkspace({ user, onLeave }: { user: AuthUser; onLeave: () => vo
         if (await remote.insert(note)) {
           signal.throwIfAborted();
           imported++;
-          account.merge([note]);
+          await account.merge([note]);
         }
       }
       setImportMessage(imported ? `로컬 메모 ${imported}개를 계정 메모에 복사했어요.` : "새로 가져올 로컬 메모가 없어요.");

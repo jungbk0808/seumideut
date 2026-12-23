@@ -1,4 +1,4 @@
-import type { Note } from "../storage";
+import type { Note, NoteStore } from "../storage";
 import type { NoteRow } from "./database.types";
 
 export function fromRow(row: NoteRow): Note {
@@ -39,6 +39,8 @@ export function compareNotes(a: Note, b: Note) {
   const right = tieBreaker(b);
   return left === right ? 0 : left > right ? 1 : -1;
 }
+
+export type CloudState = "local" | "pending" | "synced";
 
 export function mergeAccountNotes(current: Note[], incoming: Note[]) {
   const notes = new Map(current.map((note) => [note.id, note]));
@@ -88,25 +90,101 @@ export type RemoteNotes = {
 
 export async function syncNotes(
   remote: RemoteNotes,
-  local: { read: () => Note[]; merge: (notes: Note[]) => void },
+  local: { read: () => Note[]; merge: (notes: Note[]) => void | Promise<unknown> },
   signal: AbortSignal,
+  confirm?: (note: Note) => void,
 ) {
   const rows = await remote.list();
   signal.throwIfAborted();
   const remoteById = new Map(rows.map((row) => [row.id, row]));
   const localNotes = local.read();
-  local.merge(rows.map(fromRow));
+  await local.merge(rows.map(fromRow));
+  const visibleById = new Map(local.read().map((note) => [note.id, note]));
+  for (const row of rows) {
+    const remoteNote = fromRow(row);
+    const visible = visibleById.get(row.id);
+    if (visible && compareNotes(visible, remoteNote) === 0) confirm?.(visible);
+  }
 
   let settled = true;
   for (const note of localNotes) {
     signal.throwIfAborted();
     const previous = remoteById.get(note.id);
     if (!previous) {
-      if (!(await remote.insert(note))) settled = false;
+      if (await remote.insert(note)) confirm?.(note);
+      else settled = false;
     } else if (compareNotes(note, fromRow(previous)) > 0) {
-      if (!(await remote.update(note, previous))) settled = false;
+      if (await remote.update(note, previous)) confirm?.(note);
+      else settled = false;
     }
   }
   signal.throwIfAborted();
   return settled;
+}
+
+const CLOUD_PREFIX = "cloud:";
+export const cloudDisplayId = (id: string) => CLOUD_PREFIX + id;
+export const cloudNoteId = (id: string) => id.startsWith(CLOUD_PREFIX) ? id.slice(CLOUD_PREFIX.length) : null;
+const backupId = (id: string) => `cloud-local-${id}`;
+export type LocalNoteLink = { id: string; fingerprint: string };
+
+export async function noteFingerprint(note: Note) {
+  const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(copyFields(note)));
+  return Array.from(new Uint8Array(bytes), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+export function sameNoteContent(a: Note, b: Note) {
+  return a.title === b.title && a.content === b.content &&
+    a.isPinned === b.isPinned && a.schemaVersion === b.schemaVersion;
+}
+
+export function desktopNoteStore(local: NoteStore, cloud: NoteStore & { links?: Record<string, LocalNoteLink> }): NoteStore {
+  const localById = new Map(local.notes.map((note) => [note.id, note]));
+  const hidden = new Set<string>();
+  for (const note of cloud.notes) {
+    if (note.deletedAt !== null) continue;
+    const link = cloud.links?.[note.id];
+    const original = localById.get(link?.id ?? note.id);
+    if (original?.deletedAt === null && (link || sameNoteContent(note, original))) {
+      hidden.add(original.id);
+    }
+    hidden.add(backupId(note.id));
+  }
+  const activeCloud = cloud.notes.map((note) => ({ ...note, id: cloudDisplayId(note.id) }));
+  const notes = [...local.notes.filter((note) => !hidden.has(note.id)), ...activeCloud];
+  const localSelection = local.selectedNoteId;
+  const cloudSelection = cloud.selectedNoteId ? cloudDisplayId(cloud.selectedNoteId) : null;
+  return {
+    ...local,
+    notes,
+    selectedNoteId: localSelection && !hidden.has(localSelection) ? localSelection : cloudSelection,
+  };
+}
+
+export async function stopCloudSync(
+  cached: Note,
+  remote: RemoteNotes & { get: (id: string) => Promise<NoteRow | null> },
+  retain: (note: Note) => Promise<string>,
+  apply: (note: Note) => Promise<unknown>,
+  signal: AbortSignal,
+) {
+  const row = await remote.get(cached.id);
+  signal.throwIfAborted();
+  const current = row ? fromRow(row) : cached;
+  // An edit from another device might have arrived before the confirmation.
+  const newest = current.deletedAt === null && compareNotes(current, cached) > 0 ? current : cached;
+  const localId = await retain({ ...newest, id: backupId(cached.id), deletedAt: null });
+  signal.throwIfAborted();
+  if (row?.deleted_at) {
+    await apply(current);
+    return localId;
+  }
+  const deletedAt = new Date(Math.max(Date.now(), Date.parse(newest.updatedAt) + 1)).toISOString();
+  const tombstone = { ...newest, title: "", content: "", deletedAt, updatedAt: deletedAt };
+  // Keep a tombstone even for a pending upload so another worker cannot publish it later.
+  const removed = row ? await remote.update(tombstone, row) : await remote.insert(tombstone);
+  if (!removed) throw new Error("Cloud note changed");
+  signal.throwIfAborted();
+  await apply(tombstone);
+  return localId;
 }

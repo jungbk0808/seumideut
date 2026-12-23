@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { findImportableNotes, fromRow, mergeAccountNotes, noteFields, planLocalCopies, syncNotes } from "../src/cloud/noteSync.ts";
+import { cloudDisplayId, desktopNoteStore, findImportableNotes, fromRow, mergeAccountNotes, noteFields, planLocalCopies, stopCloudSync, syncNotes } from "../src/cloud/noteSync.ts";
 
 const first = "2026-11-21T01:00:00.000Z";
 const later = "2026-11-21T02:00:00.000Z";
@@ -77,6 +77,55 @@ test("copying local notes skips blank, deleted, and existing IDs, including tomb
     [available, note("shared"), note("removed"), note("empty", { title: "", content: " " }), note("old", { deletedAt: first })],
     [note("shared"), note("removed", { deletedAt: first })],
   ), [available]);
+});
+
+const storeWith = (notes) => ({ schemaVersion: 1, notes, selectedNoteId: null });
+
+test("the combined list hides linked originals while preserving divergent legacy copies", () => {
+  const local = storeWith([note("linked"), note("legacy"), note("divergent", { content: "로컬 버전" })]);
+  const cloud = {
+    ...storeWith([note("new-cloud", { content: "동기화된 버전" }), note("legacy"), note("divergent")]),
+    links: { "new-cloud": { id: "linked", fingerprint: "initial-fingerprint" } },
+  };
+  assert.deepEqual(desktopNoteStore(local, cloud).notes.map((value) => value.id),
+    ["divergent", cloudDisplayId("new-cloud"), cloudDisplayId("legacy"), cloudDisplayId("divergent")]);
+  cloud.notes[0] = { ...cloud.notes[0], deletedAt: later };
+  assert.equal(desktopNoteStore(local, cloud).notes[0].id, "linked");
+});
+
+test("stopping sync preserves the newest content locally before removing cloud content", async () => {
+  const cached = note("shared");
+  const cloud = note("shared", { content: "다른 PC의 최신 수정", updatedAt: later });
+  const { remote, rows } = stores([], [cloud]);
+  const persisted = [];
+  const tombstones = [];
+  const id = await stopCloudSync(cached, { ...remote, get: async () => rows.get("shared") },
+    async (backup) => {
+      assert.equal(rows.get("shared").deleted_at, null);
+      persisted.push(backup);
+      return backup.id;
+    },
+    async (tombstone) => { tombstones.push(tombstone); },
+    new AbortController().signal);
+  assert.equal(id, persisted[0].id);
+  assert.equal(persisted[0].content, cloud.content);
+  assert.equal(rows.get("shared").content, "");
+  assert.ok(rows.get("shared").deleted_at);
+  assert.equal(tombstones.length, 1);
+});
+
+test("a failed local backup or a cloud conflict does not confirm sync has stopped", async () => {
+  const cached = note("shared");
+  const { remote, rows } = stores([], [cached]);
+  let updates = 0;
+  const racing = { ...remote, get: async () => rows.get("shared"), update: async () => { updates++; return false; } };
+  const signal = new AbortController().signal;
+  const unexpected = async () => { assert.fail("Tombstone applied"); };
+  await assert.rejects(stopCloudSync(cached, racing, async () => { throw Error("disk"); }, unexpected, signal), /disk/);
+  assert.equal(updates, 0);
+  await assert.rejects(stopCloudSync(cached, racing, async () => "backup", unexpected, signal), /changed/);
+  assert.equal(updates, 1);
+  assert.equal(rows.get("shared").deleted_at, null);
 });
 
 test("saving account notes at logout preserves differing local notes and skips duplicates on retry", async () => {
