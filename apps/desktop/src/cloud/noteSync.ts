@@ -40,7 +40,14 @@ export function compareNotes(a: Note, b: Note) {
   return left === right ? 0 : left > right ? 1 : -1;
 }
 
-export type CloudState = "local" | "pending" | "synced";
+export type CloudState = "local" | "pending" | "offline" | "failed" | "synced";
+
+export function cloudSyncState(note: Note, confirmed: Note | undefined, failed: Note | undefined, online: boolean): CloudState {
+  if (confirmed && compareNotes(note, confirmed) === 0) return "synced";
+  if (!online) return "offline";
+  if (failed && compareNotes(note, failed) === 0) return "failed";
+  return "pending";
+}
 
 export function mergeAccountNotes(current: Note[], incoming: Note[]) {
   const notes = new Map(current.map((note) => [note.id, note]));

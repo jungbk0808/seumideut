@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { cloudDisplayId, desktopNoteStore, fromRow, mergeAccountNotes, noteFields, planLocalCopies, stopCloudSync, syncNotes } from "../src/cloud/noteSync.ts";
+import { cloudDisplayId, cloudSyncState, desktopNoteStore, fromRow, mergeAccountNotes, noteFields, planLocalCopies, stopCloudSync, syncNotes } from "../src/cloud/noteSync.ts";
 
 const first = "2026-11-21T01:00:00.000Z";
 const later = "2026-11-21T02:00:00.000Z";
@@ -72,6 +72,19 @@ test("retries a concurrent remote update without overwriting it from an old read
 });
 
 const storeWith = (notes) => ({ schemaVersion: 1, notes, selectedNoteId: null });
+
+test("only the failed revision needs retry and an offline edit remains pending", () => {
+  const saved = note("one");
+  const edit = note("one", { updatedAt: later });
+  const nextEdit = note("one", { updatedAt: latest });
+  assert.equal(cloudSyncState(saved, saved, undefined, false), "synced");
+  assert.equal(cloudSyncState(edit, saved, undefined, false), "offline");
+  assert.equal(cloudSyncState(edit, saved, undefined, true), "pending");
+  assert.equal(cloudSyncState(edit, saved, edit, true), "failed");
+  assert.equal(cloudSyncState(edit, saved, edit, false), "offline");
+  assert.equal(cloudSyncState(nextEdit, saved, edit, true), "pending");
+  assert.equal(cloudSyncState(edit, edit, edit, true), "synced");
+});
 
 test("the combined list hides linked originals while preserving divergent legacy copies", () => {
   const local = storeWith([note("linked"), note("legacy"), note("divergent", { content: "로컬 버전" })]);

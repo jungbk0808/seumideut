@@ -318,7 +318,8 @@ button {
 }
 
 .note-storage-local,
-.note-storage-pending {
+.note-storage-pending,
+.note-storage-offline {
   color: #526476;
 }
 
@@ -377,6 +378,20 @@ button {
 
 .note-sync-badge.note-storage-synced {
   background: #e7f1f8;
+}
+
+.note-sync-badge.note-storage-failed {
+  background: #fff0ed;
+}
+
+.note-storage-failed,
+.note-sync-retry {
+  color: #a33c3c;
+}
+
+.note-sync-retry:hover:not(:disabled) {
+  color: #882f2f;
+  background: #fff0ed;
 }
 
 .note-sync-warning {

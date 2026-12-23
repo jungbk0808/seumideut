@@ -6,7 +6,7 @@ import { getAuthController } from "./auth";
 import { getSupabaseClient } from "./client";
 import { readSupabaseConfig } from "./config";
 import {
-  cloudDisplayId, cloudNoteId, compareNotes, desktopNoteStore, fromRow, mergeAccountNotes,
+  cloudDisplayId, cloudNoteId, cloudSyncState, desktopNoteStore, fromRow, mergeAccountNotes,
   noteFingerprint, planLocalCopies, sameNoteContent, stopCloudSync, syncNotes, type CloudState,
 } from "./noteSync";
 import { NoteStorageIcon, NoteSyncControls } from "./NoteSyncControls";
@@ -14,10 +14,23 @@ import { NoteStorageIcon, NoteSyncControls } from "./NoteSyncControls";
 const POLL_MS = 15_000;
 const REQUEST_TIMEOUT_MS = 20_000;
 
+function subscribeConnectivity(listener: () => void) {
+  window.addEventListener("online", listener);
+  window.addEventListener("offline", listener);
+  return () => {
+    window.removeEventListener("online", listener);
+    window.removeEventListener("offline", listener);
+  };
+}
+
+const isOnline = () => navigator.onLine;
+
 function AccountWorkspace({ userId }: { userId: string }) {
   const project = readSupabaseConfig(import.meta.env)!;
   const account = useMemo(() => createAccountNotes(project.url, userId), [project.url, userId]);
   const [confirmed, setConfirmed] = useState(new Map<string, Note>());
+  const [failures, setFailures] = useState(new Map<string, Note>());
+  const online = useSyncExternalStore(subscribeConnectivity, isOnline);
   const retry = useRef<() => void>(() => {});
   const lifetimeRef = useRef<AbortController>();
   const auth = getAuthController();
@@ -46,22 +59,35 @@ function AccountWorkspace({ userId }: { userId: string }) {
     let queued = false;
     let timer: number | undefined;
     const run = async () => {
-      if (lifetime.signal.aborted || auth.getSnapshot().user?.id !== userId) return;
+      if (lifetime.signal.aborted || auth.getSnapshot().user?.id !== userId || !isOnline()) return;
       if (running) {
         queued = true;
         return;
       }
       running = true;
       const ack = new Map<string, Note>();
+      let attempted: Note[] = [];
+      let failed = false;
       try {
+        attempted = account.read();
         const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]);
         const remote = remoteAccountNotes(getSupabaseClient()!, userId, signal);
         await syncNotes(remote, account, signal, (note) => ack.set(note.id, note));
       } catch {
-        // Keep local edits queued for the next sync attempt.
+        failed = isOnline();
       } finally {
         if (ack.size && !lifetime.signal.aborted) {
           setConfirmed((previous) => new Map([...previous, ...ack]));
+        }
+        if (!lifetime.signal.aborted) {
+          setFailures((previous) => {
+            const next = new Map(previous);
+            if (failed) {
+              for (const note of attempted) next.set(note.id, note);
+            }
+            for (const id of ack.keys()) next.delete(id);
+            return next;
+          });
         }
         running = false;
         if (queued && !lifetime.signal.aborted) {
@@ -93,8 +119,7 @@ function AccountWorkspace({ userId }: { userId: string }) {
   const stateFor = (note: Note): CloudState => {
     const id = cloudNoteId(note.id);
     if (!id) return "local";
-    const ack = confirmed.get(id);
-    return ack && compareNotes(note, ack) === 0 ? "synced" : "pending";
+    return cloudSyncState(note, confirmed.get(id), failures.get(id), online);
   };
   const requestSignal = () => {
     const lifetime = lifetimeRef.current;
@@ -163,9 +188,18 @@ function AccountWorkspace({ userId }: { userId: string }) {
 
   return (
     <App accountStore={store} cloudDefaults onKeepAccountNotesLocally={keepAccountNotesLocally}
-      storageIcon={(note) => <NoteStorageIcon state={stateFor(note)} />}
+      storageIcon={(note) => <NoteStorageIcon state={stateFor(note) === "offline" || stateFor(note) === "failed" ? "pending" : stateFor(note)} />}
       noteStorage={(note, flush, select) => (
         <NoteSyncControls key={note.id} state={stateFor(note)}
+          onRetry={() => {
+            const id = cloudNoteId(note.id);
+            if (id) setFailures((previous) => {
+              const next = new Map(previous);
+              next.delete(id);
+              return next;
+            });
+            retry.current();
+          }}
           onStart={async () => {
             if (!(await flush())) throw new Error("Unsaved note");
             await select(await start(note.id));

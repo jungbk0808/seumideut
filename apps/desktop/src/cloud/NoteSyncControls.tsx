@@ -6,6 +6,8 @@ import type { CloudState } from "./noteSync";
 const labels: Record<CloudState, string> = {
   local: "이 PC에만 저장",
   pending: "클라우드 동기화 대기 중",
+  offline: "오프라인으로 동기화 대기 중",
+  failed: "동기화 실패",
   synced: "클라우드 동기화됨",
 };
 
@@ -18,7 +20,8 @@ export function NoteStorageIcon({ state, decorative = false }: { state: CloudSta
       {state === "local" && (
         <Cloud size={16} aria-hidden="true"><path d="M3 3l18 18" /></Cloud>
       )}
-      {state === "pending" && <RefreshCw size={14} aria-hidden="true" />}
+      {(state === "pending" || state === "offline") && <RefreshCw size={14} aria-hidden="true" />}
+      {state === "failed" && <Cloud size={16} aria-hidden="true"><path d="m9 11 5 5m0-5-5 5" /></Cloud>}
       {state === "synced" && (
         <Cloud size={16} aria-hidden="true"><path d="m8.5 13 2.5 2.5 4.5-4.5" /></Cloud>
       )}
@@ -26,10 +29,11 @@ export function NoteStorageIcon({ state, decorative = false }: { state: CloudSta
   );
 }
 
-export function NoteSyncControls({ state, onStart, onStop }: {
+export function NoteSyncControls({ state, onStart, onStop, onRetry }: {
   state: CloudState;
   onStart?: () => Promise<void>;
   onStop?: () => Promise<void>;
+  onRetry?: () => void;
 }) {
   const [confirmStop, setConfirmStop] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -53,6 +57,12 @@ export function NoteSyncControls({ state, onStart, onStop }: {
         <NoteStorageIcon state={state} decorative />
         <span>{labels[state]}</span>
       </div>
+      {state === "failed" && onRetry && (
+        <button type="button" className="text-button note-sync-button note-sync-retry"
+          disabled={busy} onClick={onRetry}>
+          다시 시도
+        </button>
+      )}
       {state === "local" && onStart && (
         <button type="button" className="text-button note-sync-button" disabled={busy}
           onClick={() => { void execute(onStart, "동기화를 시작하지 못했어요. 다시 시도해 주세요."); }}>
